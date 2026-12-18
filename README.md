@@ -22,7 +22,7 @@ This repository contains prebuilt APKs and integration scripts for ReVanced and 
 
 1. **Clone under `vendor/revanced`:**
    ```bash
-   git clone https://github.com/pos-staging/vendor_revanced.git vendor/revanced -b 17
+   git clone -b 17.2 --depth=1 https://github.com/hsslfe/lunaris_vendor_revanced.git vendor/revanced
    ```
 
 2. **Inherit in your device or vendor makefile:**
@@ -49,49 +49,26 @@ This repository contains prebuilt APKs and integration scripts for ReVanced and 
 
 ## Updating Prebuilts
 
-Module releases are sourced from [peternmuller/revanced-morphe-builder](https://github.com/peternmuller/revanced-morphe-builder/releases). Each module zip contains both `stock/base.apk` and `base.apk` (patched).
+Run from this directory on Linux with Bash, curl, flock and Python 3.11+.
 
-The repository includes a dedicated `Update/` folder (git-ignored) where downloaded module zips are stored before being processed into split parts.
+    bash update.sh
 
-### Option 1: Automatic 1-Click Script (`./update.sh`)
-From the root of this repository, simply run:
-```bash
-./update.sh
-```
-**What this does:**
-1. Automatically checks GitHub for the latest release from `peternmuller/revanced-morphe-builder`.
-2. Downloads the 2 updated module `.zip` files (YouTube & YouTube Music) into `Update/`.
-3. Extracts both stock and patched APKs into `common/product/...`.
-4. Extracts native `arm64-v8a` libraries.
-5. Runs `./split-apk.sh` to generate 20MB `.part*` files.
-6. Cleans up raw APKs and updates `version.json`.
-7. Preserves the downloaded `.zip` files in `Update/` for your reference or manual phone flashing (ignored by Git).
+Choose **1** for Anddea, **2** for Morphe, or **0** to cancel.
+The menu shows the latest complete stable release for each variant, its UTC
+publication date, patch version when available, and both application versions.
+An unavailable variant cannot be selected. Use `bash update.sh --list` to
+inspect the menu without downloading modules.
 
-*To use zips already placed in `Update/` without re-downloading:*
-```bash
-./update.sh --local
-```
+Both ZIPs come from the same [builder release](https://github.com/peternmuller/revanced-morphe-builder/releases).
+Online downloads are checked against GitHub SHA-256 digests. Stock and patched
+APKs are checked and split into 20 MiB parts before replacing the prebuilts.
+Run before sourcing the ROM build environment. Do not update during a build.
 
-### Option 2: Automatic GitHub Actions Bot
-This repository includes a GitHub Actions workflow (`.github/workflows/update-revanced.yml`):
-- **Schedule:** Checks upstream releases automatically every Sunday at 03:00 UTC.
-- **Manual Trigger:** Go to **Actions** $\rightarrow$ **Auto-update ReVanced Prebuilts** $\rightarrow$ **Run workflow**.
-- When a new version is detected, the bot downloads the zips, extracts both stock and patched APKs, splits them, and commits directly.
-
-### Option 3: Manual Extraction & Split
-1. Place the 2 module `.zip` files into `Update/`.
-2. Extract `stock/base.apk` and `base.apk` into their target paths.
-3. Run `./split-apk.sh`.
-4. Remove raw `.apk` files:
-   ```bash
-   find common -type f -name "*.apk" -delete
-   ```
-5. Commit the new `.part*` files.
-
----
+For trusted local ZIPs use `bash update.sh --local` with one matching pair in
+`Update/`, or pass the two ZIP paths directly. Local files have no online
+digest verification. No scheduled updater or automatic Git push is enabled.
 
 ## Acknowledgements
-
 - [peternmuller/revanced-morphe-builder](https://github.com/peternmuller/revanced-morphe-builder)
 - [j-hc/revanced-magisk-module](https://github.com/j-hc/revanced-magisk-module)
 - [ReVanced Team](https://revanced.app)
