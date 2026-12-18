@@ -1,0 +1,155 @@
+name: Auto-update ReVanced Prebuilts
+
+on:
+  schedule:
+    # Run every Sunday at 03:00 UTC
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force update even if versions match'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  update-prebuilts:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for latest upstream release
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Fetching latest release from peternmuller/revanced-morphe-builder..."
+          RELEASE_JSON=$(gh api repos/peternmuller/revanced-morphe-builder/releases/latest)
+          TAG_NAME=$(echo "$RELEASE_JSON" | jq -r .tag_name)
+          echo "Upstream tag: $TAG_NAME"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+
+          YT_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | test("youtube-morphe-module.*all\\.zip$")) | .browser_download_url' | head -1)
+          if [ -z "$YT_URL" ]; then
+            YT_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | test("youtube-morphe-module.*\\.zip$")) | .browser_download_url' | head -1)
+          fi
+
+          YTM_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | test("yt-music-morphe-module.*arm64-v8a\\.zip$")) | .browser_download_url' | head -1)
+          if [ -z "$YTM_URL" ]; then
+            YTM_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name | test("yt-music-morphe-module.*\\.zip$")) | .browser_download_url' | head -1)
+          fi
+
+          echo "yt_url=$YT_URL" >> "$GITHUB_OUTPUT"
+          echo "ytm_url=$YTM_URL" >> "$GITHUB_OUTPUT"
+
+          # Extract version numbers from filenames
+          YT_VER=$(echo "$YT_URL" | grep -Po 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "$TAG_NAME")
+          YTM_VER=$(echo "$YTM_URL" | grep -Po 'v[0-9]+\.[0-9]+\.[0-9]+' || echo "$TAG_NAME")
+
+          echo "yt_ver=$YT_VER" >> "$GITHUB_OUTPUT"
+          echo "ytm_ver=$YTM_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with current versions
+        id: compare
+        run: |
+          FORCE="${{ inputs.force }}"
+          if [ -f "version.json" ] && [ "$FORCE" != "true" ]; then
+            CURRENT_YT=$(jq -r '.youtube // empty' version.json)
+            CURRENT_YTM=$(jq -r '.yt_music // empty' version.json)
+            NEW_YT="${{ steps.check_release.outputs.yt_ver }}"
+            NEW_YTM="${{ steps.check_release.outputs.ytm_ver }}"
+
+            echo "Current: YouTube=$CURRENT_YT, YTMusic=$CURRENT_YTM"
+            echo "New:     YouTube=$NEW_YT, YTMusic=$NEW_YTM"
+
+            if [ "$CURRENT_YT" = "$NEW_YT" ] && [ "$CURRENT_YTM" = "$NEW_YTM" ]; then
+              echo "Everything is already up-to-date."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Download module archives into Update/
+        if: steps.compare.outputs.skip != 'true'
+        run: |
+          mkdir -p Update
+          echo "Downloading YouTube module into Update/..."
+          curl -L -o "Update/youtube.zip" "${{ steps.check_release.outputs.yt_url }}"
+          echo "Downloading YT Music module into Update/..."
+          curl -L -o "Update/yt-music.zip" "${{ steps.check_release.outputs.ytm_url }}"
+
+      - name: Extract APKs and native libraries
+        if: steps.compare.outputs.skip != 'true'
+        run: |
+          PRODUCT_APP="common/product/app"
+          PRODUCT_RV="common/product/etc/rv"
+          mkdir -p "$PRODUCT_APP/YouTube" "$PRODUCT_APP/YTMusic" "$PRODUCT_RV"
+
+          # Extract Stock and Patched APKs
+          unzip -p Update/youtube.zip "stock/base.apk" > "$PRODUCT_APP/YouTube/com.google.android.youtube.apk"
+          unzip -p Update/youtube.zip "base.apk" > "$PRODUCT_RV/YTPatched.apk"
+
+          unzip -p Update/yt-music.zip "stock/base.apk" > "$PRODUCT_APP/YTMusic/com.google.android.apps.youtube.music.apk"
+          unzip -p Update/yt-music.zip "base.apk" > "$PRODUCT_RV/YTMusicPatched.apk"
+
+          # Extract arm64 native libs
+          extract_libs() {
+            local app_dir=$1
+            local apk_name=$2
+            if [ -f "$app_dir/$apk_name" ]; then
+              rm -rf "$app_dir/lib"
+              unzip -q -o "$app_dir/$apk_name" "lib/arm64-v8a/*" -d "$app_dir"
+              if [ -d "$app_dir/lib/arm64-v8a" ]; then
+                mv "$app_dir/lib/arm64-v8a" "$app_dir/lib/arm64"
+                touch "$app_dir/lib/placeholder.txt"
+              fi
+            fi
+          }
+          extract_libs "$PRODUCT_APP/YouTube" "com.google.android.youtube.apk"
+          extract_libs "$PRODUCT_APP/YTMusic" "com.google.android.apps.youtube.music.apk"
+
+      - name: Split APKs and clean up
+        if: steps.compare.outputs.skip != 'true'
+        run: |
+          chmod +x ./split-apk.sh
+          ./split-apk.sh
+
+          # Delete full APKs so only .part* files remain
+          find common -type f -name "*.apk" -delete
+
+          # Clean Update folder in runner workspace
+          rm -rf Update/
+
+          # Update version.json
+          cat << EOF > version.json
+          {
+            "youtube": "${{ steps.check_release.outputs.yt_ver }}",
+            "yt_music": "${{ steps.check_release.outputs.ytm_ver }}",
+            "updated_at": "$(date +%F)"
+          }
+          EOF
+
+      - name: Commit and push changes
+        if: steps.compare.outputs.skip != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add common/ version.json
+          if git diff --staged --quiet; then
+            echo "No changes detected to commit."
+            exit 0
+          fi
+
+          YT_VER="${{ steps.check_release.outputs.yt_ver }}"
+          YTM_VER="${{ steps.check_release.outputs.ytm_ver }}"
+          git commit -m "revanced: Auto-update YouTube to $YT_VER and YT Music to $YTM_VER"
+          git push origin HEAD:${{ github.ref_name }}
